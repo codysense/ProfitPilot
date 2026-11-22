@@ -962,15 +962,25 @@ const Reports = () => {
           break;
         }
         case "vendor-balances": {
+          const vendorBalanceTotal = (reportData || []).reduce(
+            (sum: number, row: any) =>
+              sum + (Number(row.outstanding_balance) || 0),
+            0,
+          );
           const vendorBalancesColumns = [
             { key: "vendor_code", header: "Vendor Code" },
             { key: "vendor_name", header: "Vendor Name" },
-            { key: "total_purchases", header: "Total Purchases" },
-            { key: "total_payments", header: "Total Payments" },
             { key: "outstanding_balance", header: "Outstanding Balance" },
           ];
           ReportExporter.exportGenericReport(
-            reportData,
+            [
+              ...(reportData || []),
+              {
+                vendor_code: "",
+                vendor_name: "TOTAL",
+                outstanding_balance: vendorBalanceTotal,
+              },
+            ],
             vendorBalancesColumns,
             "Vendor Balances",
             format,
@@ -1996,6 +2006,10 @@ const TrialBalanceReport = ({ data }: { data: any }) => {
 
 //Vendor Balances
 const VendorBalances = ({ data }: { data: any }) => {
+  const totalOutstandingBalance = (data || []).reduce(
+    (sum: number, item: any) => sum + (Number(item.outstanding_balance) || 0),
+    0,
+  );
   const columns = [
     { key: "vendor_code", header: "Vendor Code", width: "w-32" },
     { key: "vendor_name", header: "Vendor Name", width: "w-32" },
@@ -2015,6 +2029,13 @@ const VendorBalances = ({ data }: { data: any }) => {
       <div className="text-center">
         <h2 className="text-xl font-bold">Vendor Balances</h2>
         <p className="text-gray-600">Detail of Vendor Balances</p>
+      </div>
+
+      <div className="rounded-lg bg-gray-50 p-4 text-right">
+        <div className="text-sm text-gray-600">Total Vendor Balance</div>
+        <div className="text-xl font-semibold">
+          ₦{totalOutstandingBalance.toLocaleString()}
+        </div>
       </div>
 
       <DataTable data={data || []} columns={columns} />
@@ -2220,6 +2241,10 @@ const AllSalesByWarehouseReport = ({ data }: { data: any }) => {
 
 //Vendor Balances
 const CustomerBalances = ({ data }: { data: any }) => {
+  const totalOutstandingBalance = (data || []).reduce(
+    (sum: number, item: any) => sum + (Number(item.outstanding_balance) || 0),
+    0,
+  );
   const columns = [
     { key: "customer_code", header: "Customer Code", width: "w-32" },
     { key: "customer_name", header: "Customer Name", width: "w-32" },
@@ -2239,6 +2264,13 @@ const CustomerBalances = ({ data }: { data: any }) => {
       <div className="text-center">
         <h2 className="text-xl font-bold">Customer Balances</h2>
         <p className="text-gray-600">Detail of Customer Balances</p>
+      </div>
+
+      <div className="rounded-lg bg-gray-50 p-4 text-right">
+        <div className="text-sm text-gray-600">Total Customer Balance</div>
+        <div className="text-xl font-semibold">
+          ₦{totalOutstandingBalance.toLocaleString()}
+        </div>
       </div>
 
       <DataTable data={data || []} columns={columns} />

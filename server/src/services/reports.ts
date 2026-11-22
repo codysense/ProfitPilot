@@ -766,8 +766,10 @@ export class ReportsService {
             "EQUITY",
             "CURRENT_ASSETS",
             "NON_CURRENT_ASSETS",
+            "TRADE_RECEIVABLES",
             "CURRENT_LIABILITY",
             "NON_CURRENT_LIABILITY",
+            "TRADE_PAYABLES",
           ],
         },
       },
@@ -812,8 +814,10 @@ export class ReportsService {
             "EQUITY",
             "CURRENT_ASSETS",
             "NON_CURRENT_ASSETS",
+            "TRADE_RECEIVABLES",
             "CURRENT_LIABILITY",
             "NON_CURRENT_LIABILITY",
+            "TRADE_PAYABLES",
           ],
         },
       },
@@ -2405,111 +2409,73 @@ ORDER BY date, transaction_type, reference;
     const newAsOfDate = endOfDayUTC(asOfDate);
     const result = await prisma.$queryRawUnsafe<
       {
-        vendor_id: string;
+        vendor_id: string | null;
         vendor_code: string;
         vendor_name: string;
-        total_purchases: number;
-        total_payments: number;
-        total_returns: number;
         outstanding_balance: number;
       }[]
     >(
       `
-  SELECT 
-    v.id   AS vendor_id,
+WITH ap_activity AS (
+    SELECT
+        COALESCE(
+            purchase."vendorId",
+            payment."vendorId",
+            purchase_return."vendorId",
+            legacy_return_purchase."vendorId",
+            refund."vendorId",
+            memo."vendorId",
+            memo_purchase."vendorId"
+        ) AS vendor_id,
+        jl.credit - jl.debit AS balance_change
+    FROM journal_lines jl
+    INNER JOIN journals j ON j.id = jl."journalId"
+    INNER JOIN chart_of_accounts coa ON coa.id = jl."accountId"
+    LEFT JOIN purchases purchase
+        ON jl."refType" = 'PURCHASE'
+       AND purchase.id = jl."refId"
+    LEFT JOIN vendor_payments payment
+        ON jl."refType" = 'VENDOR_PAYMENT'
+       AND payment.id = jl."refId"
+    LEFT JOIN purchase_returns purchase_return
+        ON jl."refType" IN ('PURCHASE_RETURN', 'PURCHASE_RETURN_REFUND')
+       AND purchase_return.id = jl."refId"
+    LEFT JOIN purchases legacy_return_purchase
+        ON jl."refType" = 'PURCHASE RETURN'
+       AND legacy_return_purchase.id = jl."refId"
+    LEFT JOIN purchase_refunds refund
+        ON jl."refType" IN ('VENDOR_REFUND', 'PURCHASE_REFUND')
+       AND refund.id = jl."refId"
+    LEFT JOIN memo
+        ON memo."journalId" = jl."journalId"
+    LEFT JOIN purchases memo_purchase
+        ON memo_purchase.id = memo."purchaseId"
+    WHERE (coa.code = '2000' OR coa."accountType" = 'TRADE_PAYABLES')
+      AND j.date <= $1
+), vendor_balances AS (
+    SELECT vendor_id, SUM(balance_change) AS outstanding_balance
+    FROM ap_activity
+    GROUP BY vendor_id
+)
+SELECT
+    v.id AS vendor_id,
     v.code AS vendor_code,
     v.name AS vendor_name,
-
-    COALESCE(p.total_purchases, 0) AS total_purchases,
-    COALESCE(pay.total_payments, 0) AS total_payments,
-    COALESCE(r.total_refunds, 0) AS total_refunds,
-    COALESCE(dm.total_debit_memos, 0) AS total_debit_memos,
-    COALESCE(cm.total_credit_memos, 0) AS total_credit_memos,
-    COALESCE(pret.total_returns, 0) AS total_returns,
-
-    COALESCE(p.total_purchases, 0)
-      - COALESCE(pay.total_payments, 0)
-      - COALESCE(r.total_refunds, 0)
-      - COALESCE(dm.total_debit_memos, 0)
-      + COALESCE(cm.total_credit_memos, 0)
-      - COALESCE(pret.total_returns, 0)
-      AS outstanding_balance
-
+    COALESCE(vb.outstanding_balance, 0) AS outstanding_balance
 FROM vendors v
+LEFT JOIN vendor_balances vb ON vb.vendor_id = v.id
 
-/* PURCHASES */
-LEFT JOIN (
-    SELECT 
-        "vendorId",
-        SUM("totalAmount") AS total_purchases
-    FROM purchases
-    WHERE "orderDate" <= $1
-      AND status IN ('INVOICED', 'PAID', 'PARTIALLY_PAID', 'RETURNED')
-    GROUP BY "vendorId"
-) p ON p."vendorId" = v.id
+UNION ALL
 
-/* PAYMENTS */
-LEFT JOIN (
-    SELECT 
-        vp."vendorId",
-        SUM(vpl."lineAmount") AS total_payments
-    FROM vendor_payments vp
-    INNER JOIN vendor_payment_lines vpl
-        ON vpl."vendorPaymentId" = vp.id
-    INNER JOIN chart_of_accounts coa
-        ON coa.id = vpl."glAccountId"
-       AND coa.code = '2000'
-    WHERE vp.status IN ('PAID', 'PARTIALLY_PAID', 'RETURNED', 'INVOICED')
-      AND vp."paymentDate" <= $1
-    GROUP BY vp."vendorId"
-) pay ON pay."vendorId" = v.id
+SELECT
+    NULL AS vendor_id,
+    'UNASSIGNED' AS vendor_code,
+    'Unassigned AP activity' AS vendor_name,
+    vb.outstanding_balance
+FROM vendor_balances vb
+WHERE vb.vendor_id IS NULL
 
-/* PURCHASE RETURNS (SUPPLIER_CREDIT only — REFUND_CASH nets to zero on AP) */
-LEFT JOIN (
-    SELECT
-        "vendorId",
-        SUM("totalAmount") AS total_returns
-    FROM purchase_returns
-    WHERE "returnDate" <= $1
-      AND status = 'CONFIRMED'
-      AND "settlementMethod" = 'SUPPLIER_CREDIT'
-    GROUP BY "vendorId"
-) pret ON pret."vendorId" = v.id
-
-/* REFUNDS */
-LEFT JOIN (
-    SELECT 
-        "vendorId",
-        SUM("amount") AS total_refunds
-    FROM purchase_refunds
-    WHERE "refundDate" <= $1
-    GROUP BY "vendorId"
-) r ON r."vendorId" = v.id
-
-/* DEBIT MEMOS */
-LEFT JOIN (
-    SELECT
-        "vendorId",
-        SUM("amount") AS total_debit_memos
-    FROM memo
-    WHERE "memoType" = 'DEBIT'
-      AND "date" <= $1
-      AND "vendorId" IS NOT NULL
-    GROUP BY "vendorId"
-) dm ON dm."vendorId" = v.id
-
-/* CREDIT MEMOS */
-LEFT JOIN (
-    SELECT
-        "vendorId",
-        SUM("amount") AS total_credit_memos
-    FROM memo
-    WHERE "memoType" = 'CREDIT'
-      AND "date" <= $1
-    GROUP BY "vendorId"
-) cm ON cm."vendorId" = v.id
-
-ORDER BY v.name;
+ORDER BY vendor_name;
 
 `,
       newAsOfDate,
