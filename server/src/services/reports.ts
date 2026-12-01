@@ -879,7 +879,7 @@ export class ReportsService {
 
     trialBalanceData.push({
       accountName: "Retained Profit",
-      balance: retainProfit,
+      balance: -retainProfit,
       accountCode: "RetPrt001",
       accountType: "Equity",
     });
