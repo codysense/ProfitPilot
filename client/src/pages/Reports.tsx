@@ -637,7 +637,7 @@ const Reports = () => {
     }
   };
 
-  const handleExportReport = (format: "pdf" | "xlsx" | "csv") => {
+  const handleExportReport = async (format: "pdf" | "xlsx" | "csv") => {
     if (!reportData) {
       toast.error("Please generate a report first");
       return;
@@ -873,9 +873,39 @@ const Reports = () => {
           break;
         }
         case "vendor-ledger": {
+          let runningBalance = Number(reportData.openingBalance) || 0;
+          const vendorLedgerRows = [
+            {
+              account_code: "",
+              account_name: "",
+              transaction_type: "OPENING BALANCE",
+              reference: "",
+              date: "",
+              description: "Opening balance",
+              debit: "",
+              credit: "",
+              runningBalance,
+            },
+            ...(Array.isArray(reportData.entries) ? reportData.entries : []).map(
+              (entry: any) => {
+                runningBalance +=
+                  Number(entry.credit || 0) - Number(entry.debit || 0);
+                return { ...entry, runningBalance };
+              },
+            ),
+            {
+              account_code: "",
+              account_name: "",
+              transaction_type: "CLOSING BALANCE",
+              reference: "",
+              date: "",
+              description: "Closing balance per report summary",
+              debit: "",
+              credit: "",
+              runningBalance: Number(reportData.totals?.closingBalance) || 0,
+            },
+          ];
           const vendorLedgerColumns = [
-            { key: "openingBalance", header: "Opening Balance" },
-            { key: "type", header: "Account Type" },
             { key: "account_code", header: "Account Code" },
             { key: "account_name", header: "Account Name" },
             { key: "transaction_type", header: "Transaction Type" },
@@ -883,15 +913,16 @@ const Reports = () => {
             { key: "date", header: "Date" },
             { key: "debit", header: "Debit" },
             { key: "credit", header: "Credit" },
-            { key: "balance", header: "Balance" },
-            { key: "descripption", header: "Description" },
+            { key: "runningBalance", header: "Current Balance" },
+            { key: "description", header: "Description" },
           ];
-          ReportExporter.exportGenericReport(
-            reportData,
+          await ReportExporter.exportGenericReport(
+            vendorLedgerRows,
             vendorLedgerColumns,
             "Vendor Ledger",
             format,
           );
+          toast.success(`Vendor Ledger ${format.toUpperCase()} exported`);
           break;
         }
 
@@ -2811,7 +2842,7 @@ const VendorLedger = ({ data }: { data: any }) => {
         ? Number(acc[idx - 1].runningBalance)
         : Number(data.openingBalance) || 0;
     const runningBalance =
-      prevBalance + Number(curr.debit || 0) - Number(curr.credit || 0);
+      prevBalance + Number(curr.credit || 0) - Number(curr.debit || 0);
 
     acc.push({ ...curr, runningBalance });
     return acc;

@@ -1,5 +1,6 @@
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
+import { strToU8, zipSync } from 'fflate';
 
 export class ReportExporter {
   static async exportToPDF(elementId: string, filename: string, title: string) {
@@ -114,56 +115,22 @@ export class ReportExporter {
 
   static exportToCSV(data: any[], columns: any[], filename: string) {
     try {
-      // Create CSV headers
-      const headers = columns.map(col => col.header);
-      
-      // Create CSV rows
-      const rows = data.map(item => {
-        return columns.map(col => {
-          let value = '';
-          
-          if (col.cell && typeof col.cell === 'function') {
-            // For custom cell renderers, extract the raw value
-            const cellResult = col.cell(item);
-            if (typeof cellResult === 'string') {
-              value = cellResult;
-            } else if (cellResult && cellResult.props && cellResult.props.children) {
-              value = cellResult.props.children;
-            } else {
-              value = this.getNestedValue(item, col.key);
-            }
-          } else {
-            value = this.getNestedValue(item, col.key);
-          }
-          
-          // Clean up value for CSV
-          if (typeof value === 'number') {
-            return value.toString();
-          } else if (typeof value === 'string') {
-            // Remove currency symbols and commas for numeric values
-            return value.replace(/[₦,]/g, '').trim();
-          } else {
-            return String(value || '');
-          }
-        });
-      });
+      if (!Array.isArray(data)) {
+        throw new Error('Export data must be an array');
+      }
 
-      // Combine headers and rows
-      const csvContent = [headers, ...rows]
-        .map(row => row.map(field => `"${String(field).replace(/"/g, '""')}"`).join(','))
-        .join('\n');
+      const rows = [
+        columns.map((column) => column.header),
+        ...data.map((item) => columns.map((column) => this.getColumnValue(item, column))),
+      ];
+      const csvContent = '\uFEFF' + rows
+        .map((row) => row.map((field) => `"${String(field ?? '').replace(/"/g, '""')}"`).join(','))
+        .join('\r\n');
 
-      // Create and download file
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(blob);
-      link.setAttribute('href', url);
-      link.setAttribute('download', filename);
-      link.style.visibility = 'hidden';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      this.downloadBlob(
+        new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }),
+        filename,
+      );
     } catch (error) {
       console.error('CSV export error:', error);
       throw new Error('Failed to export CSV');
@@ -171,9 +138,128 @@ export class ReportExporter {
   }
 
   static exportToExcel(data: any[], columns: any[], filename: string) {
-    // For now, export as CSV with .xlsx extension
-    // In a full implementation, you would use a library like xlsx
-    this.exportToCSV(data, columns, filename.replace('.xlsx', '.csv'));
+    try {
+      if (!Array.isArray(data)) {
+        throw new Error('Export data must be an array');
+      }
+
+      const rows = [
+        columns.map((column) => column.header),
+        ...data.map((item) => columns.map((column) => this.getColumnValue(item, column))),
+      ];
+      const columnName = (index: number) => {
+        let value = index + 1;
+        let name = '';
+        while (value > 0) {
+          const remainder = (value - 1) % 26;
+          name = String.fromCharCode(65 + remainder) + name;
+          value = Math.floor((value - 1) / 26);
+        }
+        return name;
+      };
+      const xmlEscape = (value: string) => value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+      const cellXml = (value: any, reference: string) => {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          return `<c r="${reference}"><v>${value}</v></c>`;
+        }
+        if (typeof value === 'boolean') {
+          return `<c r="${reference}" t="b"><v>${value ? 1 : 0}</v></c>`;
+        }
+        const text = value instanceof Date
+          ? value.toISOString()
+          : String(value ?? '');
+        return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(text)}</t></is></c>`;
+      };
+      const sheetRows = rows.map((row, rowIndex) => {
+        const rowNumber = rowIndex + 1;
+        const cells = row.map((value, columnIndex) =>
+          cellXml(value, `${columnName(columnIndex)}${rowNumber}`),
+        ).join('');
+        return `<row r="${rowNumber}">${cells}</row>`;
+      }).join('');
+
+      const files = {
+        '[Content_Types].xml': strToU8(
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+          '<Default Extension="xml" ContentType="application/xml"/>' +
+          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+          '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+          '</Types>',
+        ),
+        '_rels/.rels': strToU8(
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+          '</Relationships>',
+        ),
+        'xl/workbook.xml': strToU8(
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+          'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+          '<sheets><sheet name="Report" sheetId="1" r:id="rId1"/></sheets>' +
+          '</workbook>',
+        ),
+        'xl/_rels/workbook.xml.rels': strToU8(
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+          '</Relationships>',
+        ),
+        'xl/worksheets/sheet1.xml': strToU8(
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+          `<sheetData>${sheetRows}</sheetData></worksheet>`,
+        ),
+      };
+      const workbookBytes = zipSync(files, { level: 6 });
+      this.downloadBlob(
+        new Blob([workbookBytes.buffer as ArrayBuffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+        filename.toLowerCase().endsWith('.xlsx') ? filename : `${filename}.xlsx`,
+      );
+    } catch (error) {
+      console.error('Excel export error:', error);
+      throw new Error('Failed to export Excel workbook');
+    }
+  }
+
+  private static getColumnValue(item: any, column: any): any {
+    const value = typeof column.cell === 'function'
+      ? column.cell(item)
+      : this.getNestedValue(item, column.key);
+    if (value instanceof Date) return value.toISOString();
+    if (Array.isArray(value)) return value.map((part) => this.getDisplayValue(part)).join('');
+    return this.getDisplayValue(value);
+  }
+
+  private static getDisplayValue(value: any): any {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'object' && value.props) {
+      return this.getDisplayValue(value.props.children);
+    }
+    if (Array.isArray(value)) return value.map((part) => this.getDisplayValue(part)).join('');
+    if (typeof value === 'object') return JSON.stringify(value);
+    return value;
+  }
+
+  private static downloadBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   private static getNestedValue(obj: any, path: string): any {

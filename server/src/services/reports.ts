@@ -2141,7 +2141,15 @@ ORDER BY date, transaction_type, reference;
   //   }
 
   async getVendorLedger(fromDate: Date, toDate: Date, vendorId: string) {
-    const newToDate = endOfDayUTC(toDate);
+    // Use a half-open range so every timestamp on toDate is included and
+    // midnight of the following day is excluded.
+    const endExclusive = new Date(
+      Date.UTC(
+        toDate.getUTCFullYear(),
+        toDate.getUTCMonth(),
+        toDate.getUTCDate() + 1,
+      ),
+    );
     const newFromDate = startOfDayUTC(fromDate);
 
     // Opening Balance before period
@@ -2251,7 +2259,7 @@ FROM purchases p
 INNER JOIN vendors v ON p."vendorId" = v."id"
 WHERE v."id" = $1
   AND p."orderDate" >= $2
-  AND p."orderDate" < ($3 + INTERVAL '1 day')
+  AND p."orderDate" < $3
   AND p."status" IN ('INVOICED', 'PAID', 'PARTIALLY_PAID', 'RETURNED')
 
 UNION ALL
@@ -2279,7 +2287,7 @@ INNER JOIN vendors v
 WHERE v."id" = $1
   AND vp.status = 'PAID'
   AND vp."paymentDate" >= $2
-  AND vp."paymentDate" < ($3 + INTERVAL '1 day')
+  AND vp."paymentDate" < $3
 GROUP BY vp.id, v."code", v."name"
 
 UNION ALL
@@ -2303,7 +2311,7 @@ WHERE v."id" = $1
   AND pret.status = 'CONFIRMED'
   AND pret."settlementMethod" = 'SUPPLIER_CREDIT'
   AND pret."returnDate" >= $2
-  AND pret."returnDate" < ($3 + INTERVAL '1 day')
+  AND pret."returnDate" < $3
 
 UNION ALL
 
@@ -2323,7 +2331,7 @@ FROM purchase_refunds pr
 INNER JOIN vendors v ON pr."vendorId" = v."id"
 WHERE v."id" = $1
   AND pr."refundDate" >= $2
-  AND pr."refundDate" < ($3 + INTERVAL '1 day')
+  AND pr."refundDate" < $3
 
   UNION ALL
 
@@ -2343,7 +2351,7 @@ INNER JOIN vendors v ON m."vendorId" = v."id"
 WHERE v."id" = $1
   AND m."memoType" = 'DEBIT'
   AND m."date" >= $2
-  AND m."date" < ($3 + INTERVAL '1 day')
+  AND m."date" < $3
 
   UNION ALL
 
@@ -2363,13 +2371,13 @@ INNER JOIN vendors v ON m."vendorId" = v."id"
 WHERE v."id" = $1
   AND m."memoType" = 'CREDIT'
   AND m."date" >= $2
-  AND m."date" < ($3 + INTERVAL '1 day')
+  AND m."date" < $3
 
 ORDER BY date, transaction_type, reference;
   `,
       vendorId,
       newFromDate,
-      newToDate,
+      endExclusive,
     );
 
     // Totals
@@ -2424,8 +2432,11 @@ WITH ap_activity AS (
             purchase_return."vendorId",
             legacy_return_purchase."vendorId",
             refund."vendorId",
+            COALESCE(asset."vendorId", asset_purchase."vendorId"),
+            asset_original_purchase."vendorId",
             memo."vendorId",
-            memo_purchase."vendorId"
+            memo_purchase."vendorId",
+            jl."vendorId"
         ) AS vendor_id,
         jl.credit - jl.debit AS balance_change
     FROM journal_lines jl
@@ -2446,8 +2457,38 @@ WITH ap_activity AS (
     LEFT JOIN purchase_refunds refund
         ON jl."refType" IN ('VENDOR_REFUND', 'PURCHASE_REFUND')
        AND refund.id = jl."refId"
-    LEFT JOIN memo
-        ON memo."journalId" = jl."journalId"
+    LEFT JOIN assets asset
+        ON jl."refType" IN ('ASSET_CAPITALIZATION', 'ASSET_CAPITALIZATION_REVERSAL')
+       AND asset.id = jl."refId"
+    LEFT JOIN purchases asset_purchase
+        ON asset_purchase.id = asset."purchaseOrderId"
+    LEFT JOIN LATERAL (
+        SELECT source_purchase."vendorId"
+        FROM journal_lines original_asset_line
+        INNER JOIN journals original_asset_journal
+            ON original_asset_journal.id = original_asset_line."journalId"
+        INNER JOIN purchases source_purchase
+            ON source_purchase."orderNo" = substring(
+                original_asset_journal.memo
+                FROM 'Asset capitalization from PO ([^:[:space:]]+)'
+            )
+        WHERE jl."refType" IN ('ASSET_CAPITALIZATION', 'ASSET_CAPITALIZATION_REVERSAL')
+          AND original_asset_line."refType" = 'ASSET_CAPITALIZATION'
+          AND original_asset_line."refId" = jl."refId"
+        ORDER BY original_asset_journal.date
+        LIMIT 1
+    ) asset_original_purchase ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT m."vendorId", m."purchaseId"
+        FROM memo m
+        WHERE m.module = 'PURCHASES'
+          AND (
+              m."journalId" = jl."journalId"
+              OR (jl."refType" = 'MEMO' AND m.id = jl."refId")
+          )
+        ORDER BY (m."journalId" = jl."journalId") DESC NULLS LAST
+        LIMIT 1
+    ) memo ON TRUE
     LEFT JOIN purchases memo_purchase
         ON memo_purchase.id = memo."purchaseId"
     WHERE (coa.code = '2000' OR coa."accountType" = 'TRADE_PAYABLES')
