@@ -228,12 +228,8 @@ export class AssetsController {
         include: {
           vendor: { select: { code: true, name: true } },
           purchaseLines: {
-            select: {
-              id: true,
-              assetName: true,
-              qty: true,
-              unitPrice: true,
-              lineTotal: true,
+            include: {
+              assets: { select: { id: true, acquisitionCost: true } },
             },
           },
         },

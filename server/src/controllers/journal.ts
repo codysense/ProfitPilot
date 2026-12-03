@@ -2,6 +2,7 @@ import { Response } from "express";
 import { createJournalSchema } from "../types/journal";
 import { AuthRequest } from "../middleware/auth";
 import { PrismaClient } from "@prisma/client";
+import { buildJournalLineWhere, pageParams } from "../services/ledgerFilters";
 
 const prisma = new PrismaClient();
 
@@ -9,62 +10,36 @@ export class JournalController {
   async getJournal(req: AuthRequest, res: Response) {
     try {
       const { id } = req.params;
-      const { page = 1, pageSize = 20, date } = req.query;
+      const { page, pageSize, skip } = pageParams(req.query, 20);
 
-      const skip = (Number(page) - 1) * Number(pageSize);
-      const take = Number(pageSize);
-
-      // Build where filter
-      const where: any = {
-        refType: { contains: "JOURNAL" },
-        refId: { contains: "Journal Posting" },
-        ...(id ? { journalId: id } : {}),
-        ...(date
-          ? {
-              journal: {
-                date: {
-                  gte: new Date(date as string),
-                  lt: new Date(
-                    new Date(date as string).setDate(
-                      new Date(date as string).getDate() + 1,
-                    ),
-                  ),
-                },
-              },
-            }
-          : {}),
-      };
+      const filters = buildJournalLineWhere(req.query);
+      const where = id ? { AND: [filters, { journalId: id }] } : filters;
 
       // Fetch paginated results
       const [journalLines, total] = await Promise.all([
         prisma.journalLine.findMany({
           where,
           skip,
-          take,
+          take: pageSize,
           include: {
             journal: {
               select: {
                 id: true,
+                journalNo: true,
                 date: true,
                 memo: true,
+                postedAt: true,
                 postedByUser: { select: { id: true, name: true, email: true } },
               },
             },
-            account: { select: { id: true, name: true } },
+            account: { select: { id: true, code: true, name: true } },
+            vendor: { select: { id: true, code: true, name: true } },
           },
-          //orderBy: { journal date: "desc" },
-          orderBy: {
-            journal: {
-              journalNo: "desc",
-            },
-          },
+          // Newest journal first, lines of one journal kept together.
+          orderBy: [{ journal: { journalNo: "desc" } }, { id: "asc" }],
         }),
         prisma.journalLine.count({ where }),
       ]);
-
-      if (!journalLines.length) {
-        return res.status(404).json({ error: "No journal lines found" });
-      }
 
       // Transform result
       const result = journalLines.map((jl) => {
@@ -81,13 +56,18 @@ export class JournalController {
         return {
           id: jl.id,
           journalId: jl.journalId,
+          journalNo: jl.journal?.journalNo ?? null,
           accountId: jl.accountId,
+          accountCode: jl.account?.code ?? null,
           accountName: jl.account?.name ?? null,
+          vendorCode: jl.vendor?.code ?? null,
+          vendorName: jl.vendor?.name ?? null,
           debit,
           credit,
           refType: jl.refType,
           refId: jl.refId,
           date: jl.journal?.date ?? null,
+          postedAt: jl.journal?.postedAt ?? null,
           note: jl.journal?.memo ?? null,
           postedBy:
             jl.journal?.postedByUser?.name ??
@@ -100,9 +80,9 @@ export class JournalController {
         data: result,
         pagination: {
           total,
-          page: Number(page),
-          limit: Number(pageSize),
-          pages: Math.ceil(total / Number(pageSize)),
+          page,
+          limit: pageSize,
+          pages: Math.ceil(total / pageSize),
         },
       });
     } catch (error: any) {

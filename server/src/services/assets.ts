@@ -200,20 +200,13 @@ export class AssetsService {
 
   async createAsset(data: any, userId: string) {
     return await prisma.$transaction(async (tx) => {
-      // Generate asset number
-      // const count = await tx.asset.count();
-
-      const lastAsset = await tx.asset.findFirst({
-        orderBy: { createdAt: "desc" },
-      });
-
-      let nextNumber = 1;
-      if (lastAsset) {
-        // Extract the numeric part of the orderNo
-        const lastNumber = parseInt(lastAsset.assetNo.replace(/^AST/, ""), 10);
-        nextNumber = lastNumber + 1;
-      }
-      const assetNo = `AST${String(nextNumber + 1).padStart(6, "0")}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(8675309)`;
+      const existingAssets = await tx.asset.findMany({ select: { assetNo: true } });
+      const nextNumber = existingAssets.reduce((max, asset) => {
+        const number = parseInt(asset.assetNo.replace(/^AST/, ""), 10);
+        return Number.isNaN(number) ? max : Math.max(max, number);
+      }, 0) + 1;
+      const assetNo = `AST${String(nextNumber).padStart(6, "0")}`;
 
       const category = await tx.assetCategory.findUnique({
         where: { id: data.categoryId },
@@ -508,118 +501,112 @@ export class AssetsService {
 
   async capitalizeFromPurchase(data: any, userId: string) {
     return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(8675309)`;
+      await tx.$queryRaw`SELECT id FROM purchases WHERE id = ${data.purchaseOrderId} FOR UPDATE`;
       const purchase = await tx.purchase.findUnique({
         where: { id: data.purchaseOrderId },
-        include: { vendor: true },
+        include: {
+          vendor: true,
+          purchaseLines: { include: { assets: { select: { acquisitionCost: true } } } },
+        },
       });
-
-      if (!purchase) {
-        throw new Error("Purchase order not found");
+      if (!purchase) throw new Error("Purchase order not found");
+      if (purchase.orderType !== "ASSET" || purchase.status !== "ORDERED") {
+        throw new Error("Purchase order is not available for capitalization");
       }
 
       const createdAssets = [];
+      const existingAssets = await tx.asset.findMany({ select: { assetNo: true } });
+      let nextNumber = existingAssets.reduce((max, asset) => {
+        const number = parseInt(asset.assetNo.replace(/^AST/, ""), 10);
+        return Number.isNaN(number) ? max : Math.max(max, number);
+      }, 0) + 1;
 
-      for (const assetData of data.assets) {
-        const lastAsset = await tx.asset.findFirst({
-          orderBy: { createdAt: "desc" },
-        });
-
-        let nextNumber = 1;
-        if (lastAsset) {
-          // Extract the numeric part of the orderNo
-          const lastNumber = parseInt(
-            lastAsset.assetNo.replace(/^AST/, ""),
-            10,
-          );
-          nextNumber = lastNumber + 1;
+      for (const lineData of data.lines) {
+        const purchaseLine = purchase.purchaseLines.find((line) => line.id === lineData.purchaseLineId);
+        if (!purchaseLine) throw new Error("Purchase line does not belong to this order");
+        const orderedQuantity = Number(purchaseLine.qty);
+        if (!Number.isInteger(orderedQuantity)) {
+          throw new Error(`Purchase line ${purchaseLine.assetName || purchaseLine.id} has a fractional quantity and cannot be capitalized as individual assets`);
         }
-        const assetNo = `AST${String(nextNumber + 1).padStart(6, "0")}`;
+        const remainingQuantity = orderedQuantity - purchaseLine.assets.length;
+        if (lineData.quantity > remainingQuantity) {
+          throw new Error(`Requested quantity exceeds the ${remainingQuantity} remaining units for ${purchaseLine.assetName || "this purchase line"}`);
+        }
+        if (lineData.serialNumbers?.length && lineData.serialNumbers.length !== lineData.quantity) {
+          throw new Error("Enter one serial number for each unit, or leave serial numbers blank");
+        }
+
+        const unitCost = new Decimal(purchaseLine.unitPrice).toDecimalPlaces(2);
+        const alreadyCapitalizedAmount = purchaseLine.assets.reduce(
+          (sum, asset) => sum.plus(asset.acquisitionCost), new Decimal(0),
+        );
+        const amountToCapitalize = unitCost.mul(lineData.quantity);
+        if (alreadyCapitalizedAmount.plus(amountToCapitalize).greaterThan(purchaseLine.lineTotal)) {
+          throw new Error(`Capitalization amount exceeds the remaining value for ${purchaseLine.assetName || "this purchase line"}`);
+        }
 
         const category = await tx.assetCategory.findUnique({
-          where: { id: assetData.categoryId },
+          where: { id: lineData.categoryId },
           include: { glAssetAccount: true },
         });
+        if (!category) throw new Error(`Asset category not found for asset: ${lineData.name}`);
 
-        if (!category) {
-          throw new Error(
-            `Asset category not found for asset: ${assetData.name}`,
+        for (let unitIndex = 0; unitIndex < lineData.quantity; unitIndex++) {
+          const assetNo = `AST${String(nextNumber++).padStart(6, "0")}`;
+          const acquisitionCost = unitCost;
+          const serialNumber = lineData.serialNumbers?.[unitIndex]?.trim() || null;
+          const asset = await tx.asset.create({
+            data: {
+              assetNo,
+              // Number units per purchase line (#1, #2, ...) so they stay distinguishable,
+              // continuing after any units capitalized in earlier batches.
+              name: orderedQuantity > 1
+                ? `${lineData.name} #${purchaseLine.assets.length + unitIndex + 1}`
+                : lineData.name,
+              categoryId: lineData.categoryId,
+              acquisitionDate: purchase.orderDate,
+              acquisitionCost,
+              residualValue: acquisitionCost.mul(category.residualValue).div(100).toDecimalPlaces(2),
+              usefulLife: category.usefulLife,
+              depreciationMethod: category.depreciationMethod,
+              locationId: lineData.locationId,
+              serialNumber,
+              supplier: purchase.vendor.name,
+              purchaseOrderId: data.purchaseOrderId,
+              purchaseLineId: purchaseLine.id,
+              createdBy: userId,
+            },
+          });
+          createdAssets.push(asset);
+          await glService.postJournal(
+            tx,
+            [
+              { accountCode: "1510", debit: Number(acquisitionCost), credit: 0, refType: "ASSET_CAPITALIZATION", refId: asset.id },
+              { accountCode: "2000", debit: 0, credit: Number(acquisitionCost), refType: "ASSET_CAPITALIZATION", refId: asset.id },
+              { accountCode: category.glAssetAccount.code, debit: Number(acquisitionCost), credit: 0, refType: "ASSET_CAPITALIZATION", refId: asset.id },
+              { accountCode: "1510", debit: 0, credit: Number(acquisitionCost), refType: "ASSET_CAPITALIZATION", refId: asset.id },
+            ],
+            `Asset capitalization from PO ${purchase.orderNo}: ${asset.name}`,
+            userId,
+            purchase.orderDate,
           );
         }
-
-        const asset = await tx.asset.create({
-          data: {
-            assetNo,
-            name: assetData.name,
-            categoryId: assetData.categoryId,
-            acquisitionDate: purchase.orderDate,
-            acquisitionCost: new Decimal(assetData.acquisitionCost),
-            residualValue: new Decimal(
-              (Number(assetData.acquisitionCost) *
-                Number(category.residualValue)) /
-                100,
-            ),
-            usefulLife: category.usefulLife,
-            depreciationMethod: category.depreciationMethod,
-            locationId: assetData.locationId,
-            serialNumber: assetData.serialNumber,
-            supplier: purchase.vendor.name,
-            purchaseOrderId: data.purchaseOrderId,
-            createdBy: userId,
-          },
-        });
-
-        createdAssets.push(asset);
-
-        // Post capitalization to GL
-        await glService.postJournal(
-          tx,
-          [
-            {
-              accountCode: "1510", //Asset Clearing Account
-              debit: assetData.acquisitionCost,
-              credit: 0,
-              refType: "ASSET_CAPITALIZATION",
-              refId: asset.id,
-            },
-            {
-              accountCode: "2000", // Accounts Payable
-              debit: 0,
-              credit: assetData.acquisitionCost,
-              refType: "ASSET_CAPITALIZATION",
-              refId: asset.id,
-              
-            },
-            {
-              accountCode: category.glAssetAccount.code,
-              debit: assetData.acquisitionCost,
-              credit: 0,
-              refType: "ASSET_CAPITALIZATION",
-              refId: asset.id,
-            },
-            {
-              accountCode: "1510", // Asset Clearing Account
-              debit: 0,
-              credit: assetData.acquisitionCost,
-              refType: "ASSET_CAPITALIZATION",
-              refId: asset.id,
-              
-            },
-          ],
-          `Asset capitalization from PO ${purchase.orderNo}: ${asset.name}`,
-          userId,
-          purchase.orderDate
-        );
       }
 
-      await tx.purchase.update({
-        where: { id: data.purchaseOrderId },
-        data: { status: "INVOICED" },
+      const refreshedLines = await tx.purchaseLine.findMany({
+        where: { purchaseId: data.purchaseOrderId },
+        include: { assets: { select: { id: true } } },
       });
-
+      const fullyCapitalized = refreshedLines.every((line) =>
+        Number.isInteger(Number(line.qty)) && line.assets.length >= Number(line.qty),
+      );
+      if (fullyCapitalized) {
+        await tx.purchase.update({ where: { id: data.purchaseOrderId }, data: { status: "INVOICED" } });
+      }
       return createdAssets;
     });
   }
-
   // Depreciation Calculations
   async calculateDepreciation(
     assetId: string,

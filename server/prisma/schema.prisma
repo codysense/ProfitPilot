@@ -628,6 +628,7 @@ model PurchaseLine {
   lineTotal  Decimal  @db.Decimal(15, 4)
   item       Item?    @relation(fields: [itemId], references: [id])
   purchase   Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  assets     Asset[]
 
   purchaseReturnLines PurchaseReturnLine[]
 
@@ -1336,6 +1337,7 @@ model Asset {
   serialNumber        String?
   supplier            String?
   purchaseOrderId     String?
+  purchaseLineId     String?
   status              String                  @default("ACTIVE")
   disposalDate        DateTime?
   disposalAmount      Decimal?                @db.Decimal(15, 4)
@@ -1349,9 +1351,11 @@ model Asset {
   createdByUser       User                    @relation("AssetCreatedBy", fields: [createdBy], references: [id])
   location            Location?               @relation(fields: [locationId], references: [id])
   purchaseOrder       Purchase?               @relation(fields: [purchaseOrderId], references: [id])
+  purchaseLine        PurchaseLine?            @relation(fields: [purchaseLineId], references: [id], onDelete: SetNull)
   Vendor              Vendor?                 @relation(fields: [vendorId], references: [id])
   recapitalizations   AssetRecapitalization[]
 
+  @@index([purchaseLineId])
   @@map("assets")
 }
 

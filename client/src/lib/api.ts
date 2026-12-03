@@ -1174,12 +1174,16 @@ export const memoApi = {
 //Journal api
 export const journalApi = {
   createJournal: (data: any) => api.post("/journal", data),
-  getJournal: (params?: { page?: number; limit?: number; search?: string }) =>
-    api.get(
-      `/journal${
-        params ? "?" + new URLSearchParams(params as any).toString() : ""
-      }`,
-    ),
+  getJournal: (params?: Record<string, string | number | undefined | null>) => {
+    // Drop empty filters so the server only sees the ones the user set.
+    const cleaned = Object.fromEntries(
+      Object.entries(params || {})
+        .filter(([, v]) => v !== "" && v !== null && v !== undefined)
+        .map(([k, v]) => [k, String(v)]),
+    );
+    const queryString = new URLSearchParams(cleaned).toString();
+    return api.get(`/journal${queryString ? `?${queryString}` : ""}`);
+  },
 };
 export const adjustmentApi = {
   adjustStock: (data: any) => api.post("/adjustment", data),

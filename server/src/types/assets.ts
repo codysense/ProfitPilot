@@ -60,17 +60,30 @@ export const recapitaliseSchema = z.object({
 
 export const capitalizeFromPurchaseSchema = z.object({
   purchaseOrderId: z.string().cuid("Purchase order is required"),
-  assets: z
+  lines: z
     .array(
       z.object({
+        purchaseLineId: z.string().cuid("Purchase line is required"),
+        quantity: z.number().int().positive("Quantity must be a positive whole number"),
         name: z.string().min(1, "Asset name is required"),
         categoryId: z.string().cuid("Category is required"),
-        acquisitionCost: z.number().positive("Cost must be positive"),
-        serialNumber: z.string().optional(),
+        serialNumbers: z.array(z.string()).optional(),
         locationId: z.string().cuid().optional(),
       }),
     )
-    .min(1, "At least one asset is required"),
+    .min(1, "At least one purchase line is required"),
+}).superRefine((data, context) => {
+  const lineIds = new Set<string>();
+  data.lines.forEach((line, index) => {
+    if (lineIds.has(line.purchaseLineId)) {
+      context.addIssue({
+        code: "custom",
+        path: ["lines", index, "purchaseLineId"],
+        message: "Each purchase line can only be submitted once",
+      });
+    }
+    lineIds.add(line.purchaseLineId);
+  });
 });
 
 export const disposeAssetSchema = z.object({

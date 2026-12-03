@@ -5,6 +5,7 @@ import { Decimal } from "@prisma/client/runtime/library";
 // import { Prisma } from '../../prisma/generated/client';
 import { GeneralLedgerService } from "../services/gl";
 import { CostingService } from "../services/costing";
+import { buildMemoWhere, pageParams } from "../services/ledgerFilters";
 import { ca } from "zod/v4/locales";
 
 const prisma = new PrismaClient();
@@ -44,69 +45,39 @@ export class MemoController {
 
   async getMemos(req: AuthRequest, res: Response) {
     try {
-      // const { id } = req.params;
-      const { page = 1, pageSize = 20, type, date } = req.query;
-
-      const selectedDate = new Date(String(date));
-
-      const startDate = startOfDayUTC(selectedDate);
-      const endDate = addDaysUTC(startDate, 1);
-
-      const skip = (Number(page) - 1) * Number(pageSize);
-      const take = Number(pageSize);
+      const { page, pageSize, skip } = pageParams(req.query, 20);
+      const where = buildMemoWhere(req.query);
 
       const [memos, total] = await Promise.all([
         prisma.memo.findMany({
-          where: {
-            memoType: type ? (type as MemoType) : undefined,
-            date: date
-              ? {
-                  gte: startDate,
-                  lt: endDate,
-                }
-              : undefined,
-          },
-          take,
+          where,
+          take: pageSize,
           skip,
           include: {
             account: true,
             customer: true,
             vendor: true,
-            user: true,
+            user: { select: { id: true, name: true, email: true } },
+            journal: { select: { id: true, journalNo: true, date: true } },
+            reversedFrom: { select: { id: true, memoNo: true } },
+            reversals: { select: { id: true, memoNo: true } },
             sale: { include: { saleLines: { include: { item: true } } } },
             purchase: {
               include: { purchaseLines: { include: { item: true } } },
             },
           },
-          orderBy: { date: "desc" },
+          orderBy: [{ date: "desc" }, { memoNo: "desc" }],
         }),
-
-        prisma.memo.count({
-          where: {
-            memoType: type ? (type as MemoType) : undefined,
-            date: date
-              ? {
-                  gte: startDate,
-                  lt: endDate,
-                }
-              : undefined,
-          },
-        }),
+        prisma.memo.count({ where }),
       ]);
-
-      if (memos.length === 0) {
-        return res.status(404).json({ error: "Memo not found" });
-      }
-
-      // console.log("Fetched memos:", memo);
 
       res.json({
         data: memos,
         pagination: {
           total,
-          page: Number(page),
-          limit: Number(pageSize),
-          pages: Math.ceil(total / Number(pageSize)),
+          page,
+          limit: pageSize,
+          pages: Math.ceil(total / pageSize),
         },
       });
     } catch (error: any) {

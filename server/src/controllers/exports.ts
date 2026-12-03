@@ -4,6 +4,7 @@ import path from "path";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { Response } from "express";
 import { AuthRequest } from "../middleware/auth";
+import { buildJournalLineWhere, buildMemoWhere } from "../services/ledgerFilters";
 
 const prisma = new PrismaClient();
 const NORMAL_EXPORT_LIMIT = 10_000;
@@ -226,12 +227,11 @@ function makeConfig(module: ExportModule, filters: Record<string, unknown>) {
   if (module === "approval-workflows") return { delegate: (prisma as any).approvalWorkflow, where: {}, orderBy: { name: "asc" }, include: { steps: { include: { role: { select: { name: true } } } } }, headers: ["Name", "Entity", "Active", "Min Amount", "Max Amount", "Steps"], row: (r: any) => [r.name, r.entity, r.isActive ? "Active" : "Inactive", r.minAmount, r.maxAmount, r.steps?.map((s: any) => `${s.stepOrder}:${s.name} (${s.role?.name})`).join("; ")] };
   if (module === "approval-requests") return { delegate: (prisma as any).approvalRequest, where: {}, orderBy: { createdAt: "desc" }, include: { workflow: { select: { name: true } } }, headers: ["Created", "Workflow", "Entity Type", "Entity ID", "Status", "Completed"], row: (r: any) => [r.createdAt, r.workflow?.name, r.entityType, r.entityId, r.status, r.completedAt] };
   if (module === "journals") {
-    if (dateRange) where.date = dateRange; if (search) where.OR = [{ journalNo: { contains: search, mode: "insensitive" } }, { memo: { contains: search, mode: "insensitive" } }];
-    return { delegate: (prisma as any).journal, where, orderBy: { date: "desc" }, include: { postedByUser: { select: { name: true } }, journalLines: { include: { account: { select: { code: true, name: true } } } } }, headers: ["Journal No", "Date", "Memo", "Posted By", "Lines"], row: (r: any) => [r.journalNo, r.date, r.memo, r.postedByUser?.name, JSON.stringify(r.journalLines?.map((x: any) => ({ account: x.account?.code, name: x.account?.name, debit: x.debit, credit: x.credit, refType: x.refType })) || [])] };
+    const lineWhere = buildJournalLineWhere(filters);
+    return { delegate: (prisma as any).journal, where: Object.keys(lineWhere).length ? { journalLines: { some: lineWhere } } : {}, orderBy: { date: "desc" }, include: { postedByUser: { select: { name: true } }, journalLines: { include: { account: { select: { code: true, name: true } } } } }, headers: ["Journal No", "Date", "Memo", "Posted By", "Lines"], row: (r: any) => [r.journalNo, r.date, r.memo, r.postedByUser?.name, JSON.stringify(r.journalLines?.map((x: any) => ({ account: x.account?.code, name: x.account?.name, debit: x.debit, credit: x.credit, refType: x.refType })) || [])] };
   }
   if (module === "memos") {
-    where.status = { not: "REVERSED" }; if (filters.type) where.memoType = String(filters.type); if (filters.moduleType) where.module = String(filters.moduleType); if (filters.partyType === "CUSTOMER") where.customerId = { not: null }; if (filters.partyType === "VENDOR") where.vendorId = { not: null }; if (status) where.status = status; if (dateRange) where.date = dateRange;
-    return { delegate: (prisma as any).memo, where, orderBy: { date: "desc" }, include: { customer: { select: { code: true, name: true } }, vendor: { select: { code: true, name: true } } }, headers: ["Memo No", "Date", "Module", "Type", "Category", "Customer", "Vendor", "Amount", "Remaining", "Status", "Description"], row: (r: any) => [r.memoNo, r.date, r.module, r.memoType, r.category, r.customer?.name, r.vendor?.name, r.amount, r.remaining, r.status, r.description] };
+    return { delegate: (prisma as any).memo, where: buildMemoWhere(filters), orderBy: { date: "desc" }, include: { customer: { select: { code: true, name: true } }, vendor: { select: { code: true, name: true } }, journal: { select: { journalNo: true } } }, headers: ["Memo No", "Date", "Module", "Type", "Category", "Customer", "Vendor", "Amount", "Remaining", "Status", "Journal No", "Description"], row: (r: any) => [r.memoNo, r.date, r.module, r.memoType, r.category, r.customer?.name, r.vendor?.name, r.amount, r.remaining, r.status, r.journal?.journalNo, r.description] };
   }
   if (module === "audit-logs") {
     if (filters.userId) where.userId = String(filters.userId); if (filters.action) where.action = String(filters.action); if (filters.entity) where.entity = String(filters.entity); if (dateRange) where.createdAt = dateRange;

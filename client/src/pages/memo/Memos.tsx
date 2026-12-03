@@ -1,76 +1,92 @@
 import React, { useState } from "react";
-import { useMemos } from "../../hooks/useMemo";
+import { Link } from "react-router-dom";
 import { MemoModal } from "./CreateMemoModal";
 import { DataTable } from "../../components/DataTable";
-import { Eye, Plus, RotateCcw } from "lucide-react";
+import { Eye, Plus, RotateCcw, Search, X } from "lucide-react";
 import StatusBadge from "../../components/StatusBadge";
 import MemoDetailsModal from "./MemoDetailsModal";
 import { useQuery } from "@tanstack/react-query";
 import { memoApi } from "../../lib/api";
 import ExportMenu from "../../components/ExportMenu";
+import { useDebounce } from "../../utils/debounce";
+
+const inputClass =
+  "block w-full px-3 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm";
+
+const emptyFilters = {
+  search: "",
+  type: "",
+  module: "",
+  category: "",
+  status: "", // "" = everything except reversed (the page's original behaviour)
+  partyType: "",
+  journalLink: "",
+  dateFrom: "",
+  dateTo: "",
+  minAmount: "",
+  maxAmount: "",
+};
+
+type FilterKey = keyof typeof emptyFilters;
 
 export const Memos = () => {
   const [page, setPage] = useState(1);
-  const [typeFilter, setTypeFilter] = useState("");
-  const [partyTypeFilter, setPartyTypeFilter] = useState("");
-  const [dateFilter, setDateFilter] = useState("");
+  const [filters, setFilters] = useState(emptyFilters);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [selectedMemo, setSelectedMemo] = useState<any>(null);
 
-  const query = {
-    page,
-    pageSize: 10,
-    type: typeFilter,
-    date: dateFilter,
+  const setFilter = (key: FilterKey, value: string) => {
+    setFilters((current) => ({ ...current, [key]: value }));
+    setPage(1);
   };
 
-  //fetch memos with react-query, passing filters as query params to the API,
+  // Typed fields wait for the user to pause before querying.
+  const debouncedSearch = useDebounce(filters.search, 400);
+  const debouncedMin = useDebounce(filters.minAmount, 400);
+  const debouncedMax = useDebounce(filters.maxAmount, 400);
+
+  const activeFilters = {
+    ...filters,
+    search: debouncedSearch.trim(),
+    minAmount: debouncedMin,
+    maxAmount: debouncedMax,
+  };
+  const query = { ...activeFilters, page, pageSize: 20 };
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["memos", query],
     queryFn: () => memoApi.getMemos(query),
   });
 
-  // console.log("Fetched memos data:", data);
-  //remove memos with  status === returned
-
   const memos = data?.data || [];
-
-  const filteredMemo = memos.filter((m: any) => m.status !== "REVERSED");
-
   const pagination = data?.pagination;
+  const hasFilters = Object.entries(filters).some(
+    ([key, value]) => value !== emptyFilters[key as FilterKey],
+  );
 
-  //handle reversal action - this is just a placeholder, you would implement the actual reversal logic in the API
   const handleReverse = (memoId: string) => {
     if (!window.confirm("Are you sure you want to reverse this memo?")) return;
-
-    memoApi.reverseMemo(memoId).then(() => {
-      refetch();
-    });
-    //console.log("Reversing memo with ID:", memoId);
+    memoApi.reverseMemo(memoId).then(() => refetch());
   };
-
-  // Filter customer/vendor locally like your old logic
-  const filteredMemos = filteredMemo.filter((memo: any) => {
-    if (partyTypeFilter === "CUSTOMER") return memo.customer !== null;
-    if (partyTypeFilter === "VENDOR") return memo.vendor !== null;
-    return true;
-  });
-
-  const [selectedMemo, setSelectedMemo] = useState<any>(null);
 
   const columns = [
     {
+      key: "memoNo",
+      header: "Memo No",
+      cell: (memo: any) => <span className="font-medium text-gray-900">{memo.memoNo}</span>,
+      width: "w-28",
+    },
+    {
       key: "date",
       header: "Date",
-      cell: (memo: any) =>
-        memo.date ? new Date(memo.date).toLocaleDateString() : "-",
-      width: "w-32",
+      cell: (memo: any) => (memo.date ? new Date(memo.date).toLocaleDateString() : "-"),
+      width: "w-28",
     },
     {
       key: "module",
       header: "Module",
       cell: (memo: any) => <StatusBadge status={memo.module} />,
-      width: "w-32",
+      width: "w-28",
     },
     {
       key: "memoType",
@@ -78,9 +94,7 @@ export const Memos = () => {
       cell: (memo: any) => (
         <span
           className={`px-2 py-1 rounded text-xs font-medium ${
-            memo.memoType === "CREDIT"
-              ? "bg-green-100 text-green-800"
-              : "bg-red-100 text-red-800"
+            memo.memoType === "CREDIT" ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800"
           }`}
         >
           {memo.memoType}
@@ -101,24 +115,72 @@ export const Memos = () => {
               : memo.vendor
                 ? "Vendor Adjustment"
                 : "General",
-      width: "w-40",
+      width: "w-36",
     },
     {
       key: "party",
       header: "Customer / Vendor",
-      cell: (memo: any) => memo.customer?.name || memo.vendor?.name || "-",
-      width: "w-48",
+      cell: (memo: any) => {
+        const party = memo.customer || memo.vendor;
+        return party ? (
+          <div>
+            <div>{party.name}</div>
+            <div className="text-xs text-gray-500">{party.code}</div>
+          </div>
+        ) : (
+          "-"
+        );
+      },
+      width: "w-44",
     },
     {
       key: "amount",
       header: "Amount",
       cell: (memo: any) =>
-        `₦${Number(memo.amount).toLocaleString(undefined, { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`,
+        `₦${Number(memo.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       width: "w-32",
+    },
+    {
+      key: "status",
+      header: "Status",
+      cell: (memo: any) => (
+        <div className="space-y-1">
+          <StatusBadge status={memo.status} />
+          {memo.reversedFrom && (
+            <div className="text-xs text-gray-500">Reverses {memo.reversedFrom.memoNo}</div>
+          )}
+          {memo.reversals?.length > 0 && (
+            <div className="text-xs text-gray-500">
+              Reversed by {memo.reversals.map((r: any) => r.memoNo).join(", ")}
+            </div>
+          )}
+        </div>
+      ),
+      width: "w-36",
+    },
+    {
+      key: "journal",
+      header: "Journal",
+      cell: (memo: any) =>
+        memo.journal ? (
+          <Link
+            to={`/journal?search=${encodeURIComponent(memo.journal.journalNo)}&scope=all`}
+            className="font-medium text-blue-600 hover:text-blue-900 hover:underline"
+            title="Open this journal's lines"
+          >
+            {memo.journal.journalNo}
+          </Link>
+        ) : (
+          <span className="rounded bg-yellow-100 px-2 py-0.5 text-xs font-medium text-yellow-800">
+            Not linked
+          </span>
+        ),
+      width: "w-28",
     },
     {
       key: "description",
       header: "Reason",
+      cell: (memo: any) => <span className="whitespace-normal">{memo.description || "-"}</span>,
       width: "w-64",
     },
   ];
@@ -132,7 +194,7 @@ export const Memos = () => {
       >
         <Eye className="h-4 w-4" />
       </button>
-      {memo.category === "FINANCIAL" && (
+      {memo.category === "FINANCIAL" && memo.status !== "REVERSED" && !memo.isReversal && (
         <button
           className="text-red-600 hover:text-red-900 mx-2"
           title="Reverse Memo"
@@ -142,6 +204,19 @@ export const Memos = () => {
         </button>
       )}
     </>
+  );
+
+  const select = (key: FilterKey, label: string, options: [string, string][]) => (
+    <div>
+      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+      <select value={filters[key]} onChange={(e) => setFilter(key, e.target.value)} className={inputClass}>
+        {options.map(([value, text]) => (
+          <option key={value} value={value}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 
   return (
@@ -163,67 +238,116 @@ export const Memos = () => {
       </div>
 
       {/* Filters */}
-      <div className="bg-white p-4 rounded-lg shadow">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Type
-            </label>
-            <select
-              value={typeFilter}
-              onChange={(e) => {
-                setTypeFilter(e.target.value);
-                setPage(1);
-              }}
-              className="block w-full px-3 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-blue-500 focus:border-blue-500"
-            >
-              <option value="">All Types</option>
-              <option value="CREDIT">Credit</option>
-              <option value="DEBIT">Debit</option>
-            </select>
+      <div className="bg-white p-4 rounded-lg shadow space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="sm:col-span-2">
+            <label className="block text-sm font-medium text-gray-700 mb-1">Search</label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+              <input
+                type="text"
+                value={filters.search}
+                onChange={(e) => setFilter("search", e.target.value)}
+                placeholder="Memo no, journal no, PO/SO no, vendor/customer, reason… (comma-separate several)"
+                className={`${inputClass} pl-9`}
+              />
+            </div>
           </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Party Type
-            </label>
-            <select
-              value={partyTypeFilter}
-              onChange={(e) => setPartyTypeFilter(e.target.value)}
-              className="block w-full px-3 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-blue-500 focus:border-blue-500"
-            >
-              <option value="">All</option>
-              <option value="CUSTOMER">Customer</option>
-              <option value="VENDOR">Vendor</option>
-            </select>
-          </div>
+          {select("type", "Type", [["", "All Types"], ["CREDIT", "Credit"], ["DEBIT", "Debit"]])}
+          {select("module", "Module", [["", "All Modules"], ["SALES", "Sales"], ["PURCHASES", "Purchases"]])}
+          {select("category", "Category", [
+            ["", "All Categories"],
+            ["FINANCIAL", "Financial"],
+            ["SALES_RETURN", "Sales Return"],
+            ["PURCHASE_RETURN", "Purchase Return"],
+          ])}
+          {select("status", "Status", [
+            ["", "All except reversed"],
+            ["ALL", "All (incl. reversed)"],
+            ["OPEN", "Open"],
+            ["CLOSED", "Closed"],
+            ["CANCELLED", "Cancelled"],
+            ["REVERSED", "Reversed"],
+          ])}
+          {select("partyType", "Party Type", [["", "All"], ["CUSTOMER", "Customer"], ["VENDOR", "Vendor"]])}
+          {select("journalLink", "Journal Link", [
+            ["", "Any"],
+            ["linked", "Linked to a journal"],
+            ["unlinked", "Not linked"],
+          ])}
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Date
-            </label>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Date From</label>
             <input
               type="date"
-              value={dateFilter}
-              onChange={(e) => {
-                setDateFilter(e.target.value);
-                setPage(1);
-              }}
-              className="block w-full px-3 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+              value={filters.dateFrom}
+              onChange={(e) => setFilter("dateFrom", e.target.value)}
+              className={inputClass}
             />
           </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Date To</label>
+            <input
+              type="date"
+              value={filters.dateTo}
+              onChange={(e) => setFilter("dateTo", e.target.value)}
+              className={inputClass}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-1">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Min Amount</label>
+              <input
+                type="number"
+                min="0"
+                value={filters.minAmount}
+                onChange={(e) => setFilter("minAmount", e.target.value)}
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Max Amount</label>
+              <input
+                type="number"
+                min="0"
+                value={filters.maxAmount}
+                onChange={(e) => setFilter("maxAmount", e.target.value)}
+                className={inputClass}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-600">
+          <span>{pagination ? `${pagination.total.toLocaleString()} matching memo(s)` : ""}</span>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilters(emptyFilters);
+                setPage(1);
+              }}
+              className="inline-flex items-center text-blue-600 hover:text-blue-900"
+            >
+              <X className="mr-1 h-4 w-4" />
+              Clear filters
+            </button>
+          )}
         </div>
       </div>
 
       {/* DataTable */}
       <DataTable
-        data={filteredMemos}
+        data={memos}
         columns={columns}
         loading={isLoading}
         pagination={pagination}
         onPageChange={setPage}
         actions={actions}
-        exportMenu={<ExportMenu module="memos" filters={{ type: typeFilter, partyType: partyTypeFilter, dateFrom: dateFilter, dateTo: dateFilter }} matchingRows={pagination?.total} />}
+        exportMenu={<ExportMenu module="memos" filters={activeFilters} matchingRows={pagination?.total} />}
       />
 
       {/* Modal */}
@@ -238,10 +362,7 @@ export const Memos = () => {
       )}
 
       {selectedMemo && (
-        <MemoDetailsModal
-          memo={selectedMemo}
-          onClose={() => setSelectedMemo(null)}
-        />
+        <MemoDetailsModal memo={selectedMemo} onClose={() => setSelectedMemo(null)} />
       )}
     </div>
   );
